@@ -1,0 +1,36 @@
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    # настройки под маленький VPS (1 ГБ RAM): данных у дневника немного
+    command: postgres -c shared_buffers=32MB -c max_connections=20 -c work_mem=2MB -c maintenance_work_mem=16MB
+    environment:
+      POSTGRES_DB: darwin
+      POSTGRES_USER: darwin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD в .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U darwin -d darwin"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # порт наружу не публикуется: база доступна только боту внутри сети compose
+
+  bot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://darwin:${POSTGRES_PASSWORD}@db:5432/darwin
+    depends_on:
+      db:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  pgdata:
