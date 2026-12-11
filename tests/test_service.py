@@ -229,3 +229,42 @@ async def test_delete_command_and_today(diary, llm, clock):
     assert "Удалено" in (await diary.delete(e.id, 1, "Анна")).text
     assert "не найдена" in (await diary.delete(e.id, 1, "Анна")).text
     assert "Записей за сегодня нет" in (await diary.today()).text
+
+
+class FakeOpenAIError(Exception):
+    """Повторяет атрибуты исключений SDK OpenAI, по которым определяется причина."""
+
+    def __init__(self, status_code: int, code: str | None, message: str):
+        super().__init__(f"Error code: {status_code} - {message}")
+        self.status_code = status_code
+        self.code = code
+
+
+NO_CREDITS = FakeOpenAIError(429, "insufficient_quota", "You have no credits remaining.")
+
+
+async def test_no_credits_is_explained_everywhere(diary, llm, clock, pool):
+    llm.parse_results.append(NO_CREDITS)
+    inc = incoming("покормила", at=clock.now)
+    reply = await diary.handle_message(inc)
+    assert "закончились средства" in reply.text and "Billing" in reply.text and reply.error_kind == "quota"
+    assert await pool.fetchval("SELECT processed_at FROM source_messages") is None  # повторная доставка обработает
+
+    async def plan_fails(ctx):
+        raise NO_CREDITS
+    llm.parse_plan = plan_fails
+    reply = await diary.plan_from_text("корм 80 г в день", 1, "Маша")
+    assert reply.text.startswith("⚠️ Не получилось разобрать план: на счёте OpenAI API закончились средства")
+
+    async def transcribe_fails(data, filename):
+        raise FakeOpenAIError(401, "invalid_api_key", "Incorrect API key")
+    llm.transcribe = transcribe_fails
+    reply = await diary.handle_message(incoming(None, at=clock.now, kind="voice"))
+    assert "ключ OpenAI недействителен" in reply.text
+
+
+async def test_other_errors_keep_generic_text(diary, llm, clock):
+    llm.parse_results.append(FakeOpenAIError(429, "rate_limit_exceeded", "Rate limit reached"))
+    assert "повторите через минуту" in (await diary.handle_message(incoming("а", at=clock.now))).text
+    llm.parse_results.append(TimeoutError("timeout"))
+    assert "сервис разбора недоступен" in (await diary.handle_message(incoming("б", at=clock.now))).text

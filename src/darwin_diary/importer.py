@@ -165,6 +165,10 @@ async def import_history(diary, repo, history: list[HistoryMessage], chat_id: in
             result["без записей для дневника"] += 1
         elif reply.failed:
             result["ошибки (запустите импорт ещё раз)"] += 1
+            if reply.error_kind in ("quota", "auth"):
+                # дальше все запросы будут падать так же — останавливаемся, повторный запуск продолжит
+                result[f"импорт остановлен: {reply.text.removeprefix('⚠️ ').strip()}"] += 1
+                break
         elif reply.skipped_intent:
             skipped.append(f"{when}: {h.text[:120]}")
             result["про план/отчёт — не применялись"] += 1

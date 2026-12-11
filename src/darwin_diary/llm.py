@@ -17,6 +17,45 @@ class LLMError(RuntimeError):
     pass
 
 
+_ERROR_REASONS = {
+    "quota": "на счёте OpenAI API закончились средства. Пополните баланс (platform.openai.com → Settings → "
+             "Billing) и отправьте сообщение ещё раз",
+    "auth": "ключ OpenAI недействителен — проверьте OPENAI_API_KEY на сервере",
+    "rate": "OpenAI временно ограничил запросы — повторите через минуту",
+}
+
+
+def llm_error_kind(exc: BaseException) -> str | None:
+    """Известная причина отказа OpenAI по атрибутам исключения SDK; None — неожиданная ошибка."""
+    status = getattr(exc, "status_code", None)
+    code = getattr(exc, "code", None)
+    text = str(exc).lower()
+    if code == "insufficient_quota" or (status == 429 and ("credit" in text or "quota" in text)):
+        return "quota"
+    if status == 401:
+        return "auth"
+    if status == 429:
+        return "rate"
+    return None
+
+
+def log_llm_error(logger: logging.Logger, exc: BaseException, what: str) -> str | None:
+    """Пишет в лог одну строку для известных причин и трейсбек для неожиданных. Возвращает вид ошибки."""
+    kind = llm_error_kind(exc)
+    if kind:
+        logger.error("%s: OpenAI отказал (%s): %s", what, kind, str(exc)[:200])
+    else:
+        logger.error("%s", what, exc_info=exc)
+    return kind
+
+
+def llm_error_text(kind: str | None, action: str, fallback: str) -> str:
+    """Текст для чата: «⚠️ Не получилось <action>: <причина>.» или исходный текст для прочих ошибок."""
+    if kind in _ERROR_REASONS:
+        return f"⚠️ Не получилось {action}: {_ERROR_REASONS[kind]}."
+    return fallback
+
+
 class DiaryLLM(Protocol):
     async def transcribe(self, data: bytes, filename: str) -> str: ...
     async def parse_message(self, context: dict[str, Any]) -> ParseResult: ...

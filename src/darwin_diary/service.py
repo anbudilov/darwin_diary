@@ -9,7 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from . import fmt, report
-from .llm import DiaryLLM
+from .llm import DiaryLLM, llm_error_text, log_llm_error
 from .models import (
     Event, EventRejected, NormalizedEvent, PlanItemDraft, ParseResult, Reminder, normalize_amount, normalize_event,
     reminder_due,
@@ -55,6 +55,7 @@ class Reply:
     skipped_intent: str | None = None  # для импорта истории: отчёт/план не выполнялись
     question: str | None = None
     failed: bool = False  # сообщение не разобрано из-за ошибки и останется необработанным
+    error_kind: str | None = None  # quota | auth | rate — известная причина отказа OpenAI
 
 
 def _utcnow() -> datetime:
@@ -113,10 +114,11 @@ class Diary:
         if inc.kind == "voice":
             try:
                 text = await self.llm.transcribe(inc.voice or b"", "voice.ogg")
-            except Exception:
-                log.exception("Ошибка распознавания голосового %s", source_id)
-                return Reply("⚠️ Не удалось распознать голосовое. Попробуйте ещё раз или напишите текстом.",
-                             source_id=source_id, failed=True)
+            except Exception as exc:
+                kind = log_llm_error(log, exc, f"Ошибка распознавания голосового {source_id}")
+                return Reply(llm_error_text(kind, "распознать голосовое",
+                                            "⚠️ Не удалось распознать голосовое. Попробуйте ещё раз или напишите текстом."),
+                             source_id=source_id, failed=True, error_kind=kind)
             prefix = f"🎙 <i>{escape(text)}</i>\n" if text else ""
         text = (text or "").strip()
         await self.repo.set_source_text(source_id, text or None)
@@ -199,11 +201,13 @@ class Diary:
         }
         try:
             result = await self.llm.parse_message(ctx)
-        except Exception:
-            log.exception("Ошибка разбора сообщения %s", source_id)
-            return Reply(prefix + "⚠️ Не получилось разобрать сообщение: сервис разбора недоступен. "
-                         "Текст сохранён, но в дневник не попал — отправьте его ещё раз чуть позже.",
-                         source_id=source_id, failed=True)
+        except Exception as exc:
+            kind = log_llm_error(log, exc, f"Ошибка разбора сообщения {source_id}")
+            return Reply(prefix + llm_error_text(
+                kind, "записать сообщение",
+                "⚠️ Не получилось разобрать сообщение: сервис разбора недоступен. "
+                "Текст сохранён, но в дневник не попал — отправьте его ещё раз чуть позже."),
+                source_id=source_id, failed=True, error_kind=kind)
 
         if inc.historical and result.intent in ("report", "plan"):
             await self.repo.mark_processed(source_id, None)
@@ -437,9 +441,11 @@ class Diary:
         }
         try:
             draft = await self.llm.parse_plan(ctx)
-        except Exception:
-            log.exception("Ошибка разбора плана")
-            return Reply("⚠️ Не получилось разобрать план: сервис разбора недоступен. Попробуйте позже.")
+        except Exception as exc:
+            kind = log_llm_error(log, exc, "Ошибка разбора плана")
+            return Reply(llm_error_text(kind, "разобрать план",
+                                        "⚠️ Не получилось разобрать план: сервис разбора недоступен. Попробуйте позже."),
+                         failed=True, error_kind=kind)
         if not draft.items:
             q = draft.clarification_question or "Не нашёл в тексте пунктов плана."
             return Reply(f"❓ {escape(q)}")

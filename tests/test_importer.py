@@ -96,3 +96,15 @@ def test_voice_without_file_is_reported(tmp_path):
     history, _ = load_export(make_export(tmp_path, with_voice_file=False), chat_id=CHAT, thread_id=419,
                              skip_user_ids={BOT}, only_user_ids={1, 2})
     assert [h.tg_id for h in history if h.voice_missing] == [423]
+
+
+async def test_import_stops_when_openai_has_no_credits(tmp_path, diary, llm):
+    from .test_service import NO_CREDITS
+
+    history, _ = load_export(make_export(tmp_path), chat_id=CHAT, thread_id=419, skip_user_ids={BOT},
+                             only_user_ids={1, 2})
+    llm.parse_results.extend([parsed(ev("feeding", eaten_fraction=1)), NO_CREDITS])
+    result, _, _ = await import_history(diary, diary.repo, history, CHAT, TZ)
+    assert result["обработано"] == 1 and result["ошибки (запустите импорт ещё раз)"] == 1
+    assert any(k.startswith("импорт остановлен") and "закончились средства" in k for k in result)
+    assert len(llm.contexts) == 2  # после ошибки квоты остальные сообщения не отправлялись
